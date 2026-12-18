@@ -3,6 +3,8 @@ package com.kovich.baul
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -18,7 +20,24 @@ import android.widget.Toast
 class PinActivity : Activity() {
     private var first: String? = null
     private lateinit var title: TextView
+    private lateinit var info: TextView
     private lateinit var input: EditText
+    private val handler = Handler(Looper.getMainLooper())
+
+    /** Cuenta regresiva cuando hay espera por demasiados intentos. */
+    private val tick = object : Runnable {
+        override fun run() {
+            val rem = Pin.remainingLockMs(this@PinActivity)
+            if (rem > 0) {
+                info.text = "Demasiados intentos. Espera ${Pin.fmt(rem)}"
+                input.isEnabled = false
+                handler.postDelayed(this, 1000)
+            } else {
+                info.text = ""
+                if (!input.isEnabled) { input.isEnabled = true; input.requestFocus() }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,8 +61,10 @@ class PinActivity : Activity() {
             gravity = Gravity.CENTER
             textSize = 32f
         }
+        info = TextView(this).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(8)) }
         root.addView(title)
         root.addView(input, LinearLayout.LayoutParams(dp(200), LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(info)
         if (!Pin.isSet(this)) {
             val restore = Button(this).apply {
                 text = "Restaurar llave de respaldo"
@@ -68,6 +89,18 @@ class PinActivity : Activity() {
         })
         input.requestFocus()
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+
+        if (Pin.isSet(this)) {
+            tick.run()
+            if (Pin.bioEnabled(this) && Bio.available(this)) {
+                input.post { Bio.prompt(this) { enter() } }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacks(tick)
     }
 
     @Deprecated("Deprecated in Java")
@@ -95,15 +128,21 @@ class PinActivity : Activity() {
                 title.text = "No coinciden. Crea tu PIN de nuevo"
                 clear()
             }
-        } else if (Pin.check(this, pin)) {
+            return
+        }
+        if (Pin.remainingLockMs(this) > 0) { clear(); tick.run(); return }
+        if (Pin.check(this, pin)) {
             enter()
         } else {
-            Toast.makeText(this, "PIN incorrecto", Toast.LENGTH_SHORT).show()
+            val lock = Pin.registerFail(this)
+            if (lock > 0) tick.run()
+            else Toast.makeText(this, "PIN incorrecto", Toast.LENGTH_SHORT).show()
             clear()
         }
     }
 
     private fun enter() {
+        Pin.registerSuccess(this)
         Crypto.ensureKey()
         Session.unlocked = true
         startActivity(Intent(this, GalleryActivity::class.java))

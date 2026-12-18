@@ -42,9 +42,10 @@ class VaultActivity : Activity() {
     private lateinit var btnVideos: Button
     private lateinit var btnFecha: Button
     private lateinit var btnTam: Button
+    private lateinit var btnDelete: Button
     private val selected = LinkedHashSet<String>()
     private val cache = LruCache<String, Bitmap>(150)
-    private val pool = Executors.newFixedThreadPool(2)
+    private val pool = Executors.newFixedThreadPool(3)
     private lateinit var status: TextView
     private lateinit var btnRestore: Button
     private var cell = 300
@@ -96,6 +97,13 @@ class VaultActivity : Activity() {
     }
 
     private fun thumb(f: File): Bitmap? {
+        Thumbs.load(this, f)?.let { return it }
+        val b = makeThumb(f) ?: return null
+        Thumbs.save(this, f, b)
+        return b
+    }
+
+    private fun makeThumb(f: File): Bitmap? {
         return try {
             Vault.open(f).use { ds ->
                 if (f.name.endsWith(".video")) {
@@ -140,9 +148,9 @@ class VaultActivity : Activity() {
             setOnItemClickListener { _, _, pos, _ ->
                 if (busy) return@setOnItemClickListener
                 if (selected.isEmpty()) {
-                    startActivity(Intent(this@VaultActivity, ViewerActivity::class.java)
+                    startActivityForResult(Intent(this@VaultActivity, ViewerActivity::class.java)
                         .putStringArrayListExtra("paths", ArrayList(files.map { it.path }))
-                        .putExtra("index", pos))
+                        .putExtra("index", pos), 101)
                 } else this@VaultActivity.toggleSel(pos)
             }
             setOnItemLongClickListener { _, _, pos, _ ->
@@ -158,20 +166,19 @@ class VaultActivity : Activity() {
         for (b in listOf(
             btn("Todo") { files.forEach { selected.add(it.name) }; adapter.notifyDataSetChanged(); refresh() },
             btn("Ninguno") { selected.clear(); adapter.notifyDataSetChanged(); refresh() },
-            btn("Volver") { finish() },
+            btn("Volver") { if (busy) busyToast() else finish() },
             btnRestore
         )) bar.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+        btnDelete = btn("Eliminar (0)") { confirmDelete() }
         val bar2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for (b in listOf(
+            btnDelete,
             btn("Respaldar llave") {
                 startActivityForResult(
                     Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                         .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "KovichBaul_llave.bak"), 201)
             },
-            btn("Importar llave") {
-                startActivityForResult(
-                    Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 202)
-            }
+            btn("Ajustes") { showSettings() }
         )) bar2.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
 
         btnFotos = btn("Fotos") { setMode(1) }
@@ -194,6 +201,7 @@ class VaultActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
+        if (requestCode == 101) { load(); return }
         val uri = data?.data ?: return
         if (requestCode == 201) KeyUi.export(this, uri)
         if (requestCode == 202) KeyUi.import(this, uri) { cache.evictAll(); adapter.notifyDataSetChanged() }
@@ -221,6 +229,7 @@ class VaultActivity : Activity() {
 
     private fun load() {
         busy = true
+        workStart()
         status.text = "Abriendo baúl…"
         Thread {
             val dir = Util.ensureVault()
@@ -236,13 +245,58 @@ class VaultActivity : Activity() {
                     if (encryptInPlace(dir, f)) migrated++
                 }
             }
+            Thumbs.cleanup(this@VaultActivity, list)
             runOnUiThread {
+                workEnd()
                 all.clear(); all.addAll(list)
                 busy = false
                 applyView()
                 if (migrated > 0) Toast.makeText(this, "$migrated archivos anteriores cifrados", Toast.LENGTH_LONG).show()
             }
         }.start()
+    }
+
+    private fun busyToast() =
+        Toast.makeText(this, "Espera a que termine la operación", Toast.LENGTH_SHORT).show()
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() { if (busy) busyToast() else super.onBackPressed() }
+
+    private fun confirmDelete() {
+        if (selected.isEmpty() || busy) return
+        AlertDialog.Builder(this)
+            .setTitle("Eliminar")
+            .setMessage("¿Eliminar ${selected.size} archivos del baúl? No se pueden recuperar.")
+            .setPositiveButton("Eliminar") { _, _ -> doDelete() }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun doDelete() {
+        val list = files.filter { selected.contains(it.name) }
+        var n = 0
+        for (f in list) {
+            Thumbs.delete(this, f)
+            if (f.delete()) { n++; cache.remove(f.name) }
+        }
+        all.removeAll(list.toSet())
+        selected.clear()
+        applyView()
+        Toast.makeText(this, "Eliminados: $n" + if (n < list.size) " (${list.size - n} no se pudieron)" else "",
+            Toast.LENGTH_LONG).show()
+    }
+
+    private fun showSettings() {
+        val bio = if (Pin.bioEnabled(this)) "activada" else "desactivada"
+        AlertDialog.Builder(this)
+            .setTitle("Ajustes")
+            .setItems(arrayOf("Cambiar PIN", "Importar llave", "Huella digital: $bio")) { _, which ->
+                when (which) {
+                    0 -> PinUi.change(this)
+                    1 -> startActivityForResult(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 202)
+                    2 -> PinUi.toggleBio(this)
+                }
+            }.show()
     }
 
     private fun setMode(m: Int) {
@@ -280,6 +334,7 @@ class VaultActivity : Activity() {
         btnFecha.text = "Fecha" + if (sortBy == 0) " $arrow" else ""
         btnTam.text = "Tamaño" + if (sortBy == 1) " $arrow" else ""
         btnRestore.text = "Sacar (${selected.size})"
+        btnDelete.text = "Eliminar (${selected.size})"
         status.text = "Mostrando ${files.size} de ${all.size} · ${selected.size} seleccionados\nToca para ver · mantén para seleccionar"
     }
 
@@ -294,6 +349,7 @@ class VaultActivity : Activity() {
     private fun restore() {
         val list = files.filter { selected.contains(it.name) }
         busy = true
+        workStart()
         Thread {
             var ok = 0; var fail = 0
             for ((i, f) in list.withIndex()) {
@@ -328,6 +384,7 @@ class VaultActivity : Activity() {
                 runOnUiThread { status.text = "Sacando ${i + 1}/${list.size}…" }
             }
             runOnUiThread {
+                workEnd()
                 selected.clear(); cache.evictAll(); load()
                 Toast.makeText(this, "Listo: $ok restaurados" + if (fail > 0) ", $fail fallaron" else "", Toast.LENGTH_LONG).show()
             }

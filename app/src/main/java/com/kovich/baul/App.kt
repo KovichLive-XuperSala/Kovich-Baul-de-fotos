@@ -18,7 +18,8 @@ class App : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(a: Activity) {
                 if (started == 0 && bgSince > 0 && Session.unlocked && a !is PinActivity &&
-                    SystemClock.elapsedRealtime() - bgSince >= LOCK_MS
+                    !Session.isWorking() &&
+                    SystemClock.elapsedRealtime() - maxOf(bgSince, Session.lastWorkEnd) >= LOCK_MS
                 ) {
                     Session.unlocked = false
                     a.startActivity(

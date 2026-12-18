@@ -1,6 +1,7 @@
 package com.kovich.baul
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
@@ -21,13 +22,14 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.MediaController
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.min
 
 class ViewerActivity : Activity() {
-    private lateinit var paths: List<String>
+    private lateinit var paths: ArrayList<String>
     private var index = 0
     private var scale = 1f
 
@@ -94,7 +96,7 @@ class ViewerActivity : Activity() {
             setBackgroundColor(0x66000000)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-            maxWidth = resources.displayMetrics.widthPixels - dp(64)
+            maxWidth = resources.displayMetrics.widthPixels - dp(120)
         }
         fun navBtn(t: String, onClick: () -> Unit) = Button(this).apply {
             text = t; setTextColor(Color.WHITE); setBackgroundColor(0x66000000)
@@ -106,6 +108,8 @@ class ViewerActivity : Activity() {
         root.addView(title, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
         root.addView(navBtn("✕") { finish() },
             FrameLayout.LayoutParams(dp(56), dp(44), Gravity.TOP or Gravity.END))
+        root.addView(navBtn("🗑") { confirmDelete() },
+            FrameLayout.LayoutParams(dp(56), dp(44), Gravity.TOP or Gravity.END).apply { rightMargin = dp(56) })
         root.addView(navBtn("◀") { go(-1) },
             FrameLayout.LayoutParams(dp(48), dp(72), Gravity.START or Gravity.CENTER_VERTICAL))
         root.addView(navBtn("▶") { go(1) },
@@ -257,6 +261,29 @@ class ViewerActivity : Activity() {
                 }
             }.start()
         }
+    }
+
+    private fun confirmDelete() {
+        AlertDialog.Builder(this)
+            .setMessage("¿Eliminar este archivo del baúl? No se puede recuperar.")
+            .setPositiveButton("Eliminar") { _, _ -> deleteCurrent() }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun deleteCurrent() {
+        releasePlayer()
+        val f = File(paths[index])
+        Thumbs.delete(this, f)
+        if (!f.delete()) {
+            Toast.makeText(this, "No se pudo eliminar", Toast.LENGTH_SHORT).show()
+            show()
+            return
+        }
+        setResult(RESULT_OK)
+        paths.removeAt(index)
+        if (paths.isEmpty()) { finish(); return }
+        if (index >= paths.size) index = paths.size - 1
+        show()
     }
 
     override fun onPause() {

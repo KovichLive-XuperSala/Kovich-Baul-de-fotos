@@ -273,6 +273,7 @@ class GalleryActivity : Activity() {
         if (items.isEmpty()) return
         busy = true
         btnMove.isEnabled = false
+        workStart()
         Thread {
             Crypto.ensureKey()
             val dir = Util.ensureVault()
@@ -299,6 +300,10 @@ class GalleryActivity : Activity() {
                         tmp.delete()
                         throw e
                     }
+                    try {
+                        Thumbs.save(this@GalleryActivity, dest,
+                            contentResolver.loadThumbnail(it.uri, Size(256, 256), null))
+                    } catch (e: Exception) { }
                     done.add(it)
                 } catch (e: Exception) { fail++ }
                 runOnUiThread { status.text = "Moviendo ${i + 1}/${items.size}…" }
@@ -316,6 +321,7 @@ class GalleryActivity : Activity() {
 
     private fun afterMove(ok: Int, fail: Int, pending: List<Uri>) {
         busy = false
+        workEnd()
         btnMove.isEnabled = true
         selected.clear()
         status.text = "Listo: $ok en el baúl" + if (fail > 0) ", $fail fallaron (siguen en la galería)" else ""
@@ -342,6 +348,12 @@ class GalleryActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 100) reload()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (busy) android.widget.Toast.makeText(this, "Espera a que termine de mover", android.widget.Toast.LENGTH_SHORT).show()
+        else super.onBackPressed()
     }
 
     private fun reload() { cache.evictAll(); loaded = true; load() }
