@@ -4,13 +4,16 @@ import android.app.Activity
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
-import android.net.Uri
+import android.media.MediaDataSource
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -18,39 +21,71 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.MediaController
 import android.widget.TextView
-import android.widget.VideoView
 import java.io.File
+import java.nio.ByteBuffer
 import kotlin.math.abs
+import kotlin.math.min
 
 class ViewerActivity : Activity() {
     private lateinit var paths: List<String>
     private var index = 0
     private var scale = 1f
 
+    private lateinit var root: FrameLayout
     private lateinit var image: ImageView
-    private lateinit var video: VideoView
+    private lateinit var surface: SurfaceView
     private lateinit var title: TextView
     private lateinit var msg: TextView
+    private lateinit var mc: MediaController
     private lateinit var scaleDetector: ScaleGestureDetector
     private lateinit var gestures: GestureDetector
+
+    private var mp: MediaPlayer? = null
+    private var src: MediaDataSource? = null
+    private var surfaceReady = false
+    private var pendingVideo: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!requireUnlocked()) return
+        Crypto.init(this)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         paths = intent.getStringArrayListExtra("paths") ?: arrayListOf()
         index = intent.getIntExtra("index", 0)
         if (paths.isEmpty()) { finish(); return }
         index = index.coerceIn(0, paths.size - 1)
 
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         image = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        video = VideoView(this)
-        val mc = MediaController(this)
-        mc.setAnchorView(video)
-        video.setMediaController(mc)
-        video.setOnPreparedListener { it.start() }
-        video.setOnErrorListener { _, _, _ -> showMsg("No se pudo reproducir este video"); true }
+        surface = SurfaceView(this).apply { visibility = View.GONE }
+        surface.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(h: SurfaceHolder) {
+                surfaceReady = true
+                mp?.setDisplay(h)
+                if (pendingVideo != null && mp == null) startVideo()
+            }
+            override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
+            override fun surfaceDestroyed(h: SurfaceHolder) {
+                surfaceReady = false
+                mp?.setDisplay(null)
+            }
+        })
+        mc = MediaController(this)
+        mc.setMediaPlayer(object : MediaController.MediaPlayerControl {
+            override fun start() { mp?.start() }
+            override fun pause() { mp?.pause() }
+            override fun getDuration(): Int = mp?.duration ?: 0
+            override fun getCurrentPosition(): Int = mp?.currentPosition ?: 0
+            override fun seekTo(pos: Int) { mp?.seekTo(pos) }
+            override fun isPlaying(): Boolean = mp?.isPlaying ?: false
+            override fun getBufferPercentage(): Int = 100
+            override fun canPause(): Boolean = true
+            override fun canSeekBackward(): Boolean = true
+            override fun canSeekForward(): Boolean = true
+            override fun getAudioSessionId(): Int = mp?.audioSessionId ?: 0
+        })
+        mc.setAnchorView(root)
+
         msg = TextView(this).apply {
             setTextColor(Color.WHITE); gravity = Gravity.CENTER; visibility = View.GONE
         }
@@ -66,7 +101,7 @@ class ViewerActivity : Activity() {
             setOnClickListener { onClick() }
         }
         root.addView(image, FrameLayout.LayoutParams(-1, -1))
-        root.addView(video, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        root.addView(surface, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         root.addView(msg, FrameLayout.LayoutParams(-1, -1))
         root.addView(title, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
         root.addView(navBtn("✕") { finish() },
@@ -76,6 +111,9 @@ class ViewerActivity : Activity() {
         root.addView(navBtn("▶") { go(1) },
             FrameLayout.LayoutParams(dp(48), dp(72), Gravity.END or Gravity.CENTER_VERTICAL))
         setContentView(root)
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            mp?.let { if (it.videoWidth > 0) fitSurface(it.videoWidth, it.videoHeight) }
+        }
 
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
@@ -108,6 +146,12 @@ class ViewerActivity : Activity() {
                 }
                 return true
             }
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (surface.visibility == View.VISIBLE) {
+                    if (mc.isShowing) mc.hide() else mc.show(3000)
+                }
+                return true
+            }
         })
         show()
     }
@@ -118,7 +162,7 @@ class ViewerActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (::scaleDetector.isInitialized) {
+        if (::gestures.isInitialized) {
             scaleDetector.onTouchEvent(ev)
             gestures.onTouchEvent(ev)
         }
@@ -132,24 +176,66 @@ class ViewerActivity : Activity() {
 
     private fun showMsg(t: String) { msg.text = t; msg.visibility = View.VISIBLE }
 
+    private fun releasePlayer() {
+        if (::mc.isInitialized) mc.hide()
+        try { mp?.release() } catch (e: Exception) { }
+        mp = null
+        try { src?.close() } catch (e: Exception) { }
+        src = null
+    }
+
+    private fun fitSurface(w: Int, h: Int) {
+        val cw = root.width
+        val ch = root.height
+        if (w <= 0 || h <= 0 || cw <= 0 || ch <= 0) return
+        val s = min(cw.toFloat() / w, ch.toFloat() / h)
+        surface.layoutParams = FrameLayout.LayoutParams((w * s).toInt(), (h * s).toInt(), Gravity.CENTER)
+    }
+
+    private fun startVideo() {
+        val f = pendingVideo ?: return
+        pendingVideo = null
+        releasePlayer()
+        try {
+            val ds = Vault.open(f)
+            src = ds
+            val p = MediaPlayer()
+            mp = p
+            p.setDataSource(ds)
+            p.setDisplay(surface.holder)
+            p.setOnVideoSizeChangedListener { _, w, h -> fitSurface(w, h) }
+            p.setOnPreparedListener { it.start(); root.post { mc.show(3000) } }
+            p.setOnErrorListener { _, _, _ -> showMsg("No se pudo reproducir este video"); true }
+            p.prepareAsync()
+        } catch (e: NoKeyException) {
+            showMsg("Falta la llave de este archivo.\nUsa Baúl > Importar llave.")
+        } catch (e: Exception) {
+            showMsg("No se pudo abrir este video")
+        }
+    }
+
     private fun show() {
         val f = File(paths[index])
         title.text = "${index + 1}/${paths.size}  ${f.name}"
         scale = 1f; applyScale()
         msg.visibility = View.GONE
-        video.stopPlayback()
+        releasePlayer()
         if (f.name.endsWith(".video")) {
             image.visibility = View.GONE
-            video.visibility = View.VISIBLE
-            video.setVideoURI(Uri.fromFile(f))
+            val wasVisible = surface.visibility == View.VISIBLE
+            surface.visibility = View.VISIBLE
+            pendingVideo = f
+            if (wasVisible && surfaceReady) startVideo()
         } else {
-            video.visibility = View.GONE
+            pendingVideo = null
+            surface.visibility = View.GONE
             image.visibility = View.VISIBLE
             image.setImageDrawable(null)
             val mine = index
             Thread {
                 try {
-                    val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(f)) { dec, info, _ ->
+                    val bytes = Vault.open(f).use { Vault.readAll(it) }
+                    val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { dec, info, _ ->
                         val w = info.size.width
                         val h = info.size.height
                         val m = maxOf(w, h)
@@ -164,6 +250,8 @@ class ViewerActivity : Activity() {
                             if (d is AnimatedImageDrawable) d.start()
                         }
                     }
+                } catch (e: NoKeyException) {
+                    runOnUiThread { if (mine == index) showMsg("Falta la llave de este archivo.\nUsa Baúl > Importar llave.") }
                 } catch (e: Throwable) {
                     runOnUiThread { if (mine == index) showMsg("No se puede mostrar este formato") }
                 }
@@ -173,11 +261,12 @@ class ViewerActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
-        if (::video.isInitialized) video.pause()
+        if (::mc.isInitialized) mc.hide()
+        mp?.let { try { if (it.isPlaying) it.pause() } catch (e: Exception) { } }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::video.isInitialized) video.stopPlayback()
+        releasePlayer()
     }
 }

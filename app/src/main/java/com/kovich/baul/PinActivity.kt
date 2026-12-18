@@ -9,6 +9,7 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -23,6 +24,7 @@ class PinActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         Session.unlocked = false
+        Crypto.init(this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -42,6 +44,19 @@ class PinActivity : Activity() {
         }
         root.addView(title)
         root.addView(input, LinearLayout.LayoutParams(dp(200), LinearLayout.LayoutParams.WRAP_CONTENT))
+        if (!Pin.isSet(this)) {
+            val restore = Button(this).apply {
+                text = "Restaurar llave de respaldo"
+                textSize = 12f
+                setOnClickListener {
+                    startActivityForResult(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 301
+                    )
+                }
+            }
+            root.addView(restore)
+        }
         setContentView(root)
 
         input.addTextChangedListener(object : TextWatcher {
@@ -53,6 +68,14 @@ class PinActivity : Activity() {
         })
         input.requestFocus()
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 301 && resultCode == RESULT_OK) {
+            data?.data?.let { KeyUi.import(this, it) { } }
+        }
     }
 
     private fun clear() { input.post { input.setText("") } }
@@ -81,6 +104,7 @@ class PinActivity : Activity() {
     }
 
     private fun enter() {
+        Crypto.ensureKey()
         Session.unlocked = true
         startActivity(Intent(this, GalleryActivity::class.java))
         finish()

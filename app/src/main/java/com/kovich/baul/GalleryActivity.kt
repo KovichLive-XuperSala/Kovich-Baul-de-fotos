@@ -113,6 +113,7 @@ class GalleryActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!requireUnlocked()) return
+        Crypto.init(this)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         cell = resources.displayMetrics.widthPixels / 3
 
@@ -273,6 +274,7 @@ class GalleryActivity : Activity() {
         busy = true
         btnMove.isEnabled = false
         Thread {
+            Crypto.ensureKey()
             val dir = Util.ensureVault()
             val counters = HashMap<String, Int>()
             val done = ArrayList<Item>()
@@ -285,13 +287,18 @@ class GalleryActivity : Activity() {
                     val n = (counters[ds] ?: Util.maxSerial(dir, ds)) + 1
                     counters[ds] = n
                     val dest = File(dir, "${ds}_${"%05d".format(n)}_${ext}.$suffix")
-                    contentResolver.openInputStream(it.uri)!!.use { inp ->
-                        dest.outputStream().use { out -> inp.copyTo(out) }
+                    val tmp = File(dir, dest.name + ".tmp")
+                    try {
+                        contentResolver.openInputStream(it.uri)!!.use { inp ->
+                            tmp.outputStream().use { out -> Crypto.encrypt(inp, out) }
+                        }
+                        if (!Crypto.verify(tmp, it.size)) throw IOException("verificación falló")
+                        tmp.setLastModified(it.date)
+                        if (!tmp.renameTo(dest)) throw IOException("no se pudo renombrar")
+                    } catch (e: Exception) {
+                        tmp.delete()
+                        throw e
                     }
-                    if (it.size > 0 && dest.length() != it.size) {
-                        dest.delete(); throw IOException("tamaño distinto")
-                    }
-                    dest.setLastModified(it.date)
                     done.add(it)
                 } catch (e: Exception) { fail++ }
                 runOnUiThread { status.text = "Moviendo ${i + 1}/${items.size}…" }
@@ -312,6 +319,13 @@ class GalleryActivity : Activity() {
         btnMove.isEnabled = true
         selected.clear()
         status.text = "Listo: $ok en el baúl" + if (fail > 0) ", $fail fallaron (siguen en la galería)" else ""
+        if (ok > 0 && !Crypto.backedUp()) {
+            AlertDialog.Builder(this)
+                .setTitle("Respalda tu llave")
+                .setMessage("Tus archivos quedaron cifrados. Entra a Baúl > Respaldar llave y guarda el respaldo fuera del cel. Sin ese respaldo, si se desinstala la app, se borran sus datos o cambias de cel, los archivos no se podrán abrir nunca.")
+                .setPositiveButton("Entendido", null)
+                .show()
+        }
         if (pending.isNotEmpty()) {
             try {
                 val pi = MediaStore.createDeleteRequest(contentResolver, pending)
