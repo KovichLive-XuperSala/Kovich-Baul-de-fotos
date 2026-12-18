@@ -3,6 +3,7 @@ package com.kovich.baul
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -106,10 +107,13 @@ class VaultActivity : Activity() {
             numColumns = 3; horizontalSpacing = 2; verticalSpacing = 2
             adapter = this@VaultActivity.adapter
             setOnItemClickListener { _, _, pos, _ ->
-                val n = files[pos].name
-                if (!selected.remove(n)) selected.add(n)
-                this@VaultActivity.adapter.notifyDataSetChanged(); refresh()
+                if (selected.isEmpty()) {
+                    startActivity(Intent(this@VaultActivity, ViewerActivity::class.java)
+                        .putStringArrayListExtra("paths", ArrayList(files.map { it.path }))
+                        .putExtra("index", pos))
+                } else this@VaultActivity.toggleSel(pos)
             }
+            setOnItemLongClickListener { _, _, pos, _ -> this@VaultActivity.toggleSel(pos); true }
         }
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val bAll = Button(this).apply {
@@ -133,6 +137,12 @@ class VaultActivity : Activity() {
         load()
     }
 
+    private fun toggleSel(pos: Int) {
+        val n = files[pos].name
+        if (!selected.remove(n)) selected.add(n)
+        adapter.notifyDataSetChanged(); refresh()
+    }
+
     private fun load() {
         val dir = Util.ensureVault()
         files.clear()
@@ -144,7 +154,7 @@ class VaultActivity : Activity() {
 
     private fun refresh() {
         btnRestore.text = "Sacar (${selected.size})"
-        status.text = "Baúl: ${files.size} archivos · ${selected.size} seleccionados"
+        status.text = "Baúl: ${files.size} archivos · ${selected.size} seleccionados\nToca para ver · mantén para seleccionar"
     }
 
     private fun confirm() {
