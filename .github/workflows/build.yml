@@ -21,4 +21,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Kovich-Baul-Familiar-apk
-          path: app/build/outputs/apk/debug/app-debugv5.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
